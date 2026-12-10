@@ -825,74 +825,130 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
         f"| prefix='{prefix or '(qualquer mensagem)'}'"
     )
 
+    import threading
+    import queue as _queue
+
+    lock = threading.Lock()
+    work: "_queue.Queue" = _queue.Queue()
+    state.setdefault("pending", [])
+
+    def _send(text: str) -> None:
+        for i, chunk in enumerate(split_chunks(text, cfg["max_reply_chars"])):
+            with lock:
+                client.send_message(f"{bot_tag} {chunk}" if i == 0 else f"{bot_tag} (cont.) {chunk}")
+
+    def _query_of(m: Dict[str, Any]) -> Optional[str]:
+        text = strip_html(m.get("text", ""))
+        if not text or text.startswith(bot_tag):
+            return None
+        if prefix:
+            if not text.startswith(prefix):
+                return None
+            text = text[len(prefix):].strip()
+        return text or None
+
+    # Retoma mensagens que ficaram pendentes (ex.: bot reiniciado no meio de um trabalho).
+    if state["pending"]:
+        with lock:
+            recent = client.get_messages(limit=50)
+        by_id = {int(m["id"]): (i, m) for i, m in enumerate(recent)}
+        for pid in list(state["pending"]):
+            if pid in by_id:
+                i, m = by_id[pid]
+                q = _query_of(m)
+                if q:
+                    work.put((pid, q, recent[:i]))
+                    print(f"[RETOMANDO {pid}] {q[:80]}")
+                    continue
+            state["pending"].remove(pid)
+        save_state(state, state_file)
+
+    def _poller() -> None:
+        while running:
+            try:
+                with lock:
+                    msgs = client.get_messages(limit=50)
+                for idx, m in enumerate(msgs):
+                    mid = int(m["id"])
+                    if mid <= state["last_message_id"]:
+                        continue
+                    state["last_message_id"] = mid
+                    q = _query_of(m)
+                    if q:
+                        state["pending"].append(mid)
+                    save_state(state, state_file)
+                    if not q:
+                        continue
+                    print(f"[NOVA MSG {mid}] {q}")
+                    ahead = work.qsize() + (1 if busy["on"] else 0)
+                    work.put((mid, q, msgs[:idx]))
+                    if q.lower() not in ("/ajuda", "/help", "/status", "/arquivos", "/files"):
+                        fila = "Vou comecar agora." if ahead == 0 else f"Tem {ahead} pedido(s) na sua frente; respondo em ordem."
+                        _send(f"Recebi sua mensagem e ja estou nela. {fila} Te aviso aqui quando terminar.")
+            except Exception as exc:
+                print(f"[AVISO] Erro no ciclo de polling: {exc}")
+            for _ in range(interval):
+                if not running:
+                    break
+                time.sleep(1)
+
+    busy = {"on": False}
+    threading.Thread(target=_poller, daemon=True).start()
+
     while running:
         try:
-            msgs = client.get_messages(limit=50)
-            for idx, m in enumerate(msgs):
-                mid = int(m["id"])
-                if mid <= state["last_message_id"]:
-                    continue
-
-                text = strip_html(m.get("text", ""))
-                state["last_message_id"] = mid
-                save_state(state, state_file)
-
-                if not text or text.startswith(bot_tag):
-                    continue
-
-                if prefix:
-                    if not text.startswith(prefix):
-                        continue
-                    query = text[len(prefix) :].strip()
-                else:
-                    query = text
-
-                if not query:
-                    continue
-
-                print(f"[NOVA MSG {mid}] {query}")
-                q_low = query.lower()
-
-                if q_low in ("/ajuda", "/help"):
-                    reply = (
-                        "Comandos disponiveis no Moodle AI Bot:\n"
-                        "- /arquivos ou /files: lista seus Arquivos Privados no Moodle\n"
-                        "- /status: mostra backend, modelo e tempo ativo do daemon\n"
-                        "- /ajuda ou /help: exibe esta ajuda\n"
-                        "- Qualquer outra mensagem: enviada ao agente de IA configurado."
-                    )
-                elif q_low == "/status":
-                    uptime_min = int((time.time() - started_at) // 60)
-                    reply = (
-                        f"Daemon ativo ha {uptime_min} min.\n"
-                        f"Backend: {cfg['backend']} | Modelo: {cfg.get('model') or '(padrao)'}\n"
-                        f"Ferramentas locais (allow_tools): {cfg['allow_tools']}"
-                    )
-                elif q_low in ("/arquivos", "/files"):
+            mid, query, history = work.get(timeout=1)
+        except _queue.Empty:
+            continue
+        busy["on"] = True
+        t0 = time.time()
+        try:
+            q_low = query.lower()
+            if q_low in ("/ajuda", "/help"):
+                reply = (
+                    "Comandos disponiveis no Moodle AI Bot:\n"
+                    "- /arquivos ou /files: lista seus Arquivos Privados no Moodle\n"
+                    "- /status: mostra backend, modelo e tempo ativo do daemon\n"
+                    "- /ajuda ou /help: exibe esta ajuda\n"
+                    "- Qualquer outra mensagem: enviada ao agente de IA configurado."
+                )
+            elif q_low == "/status":
+                uptime_min = int((time.time() - started_at) // 60)
+                reply = (
+                    f"Daemon ativo ha {uptime_min} min. Pedidos na fila: {work.qsize()}.\n"
+                    f"Backend: {cfg['backend']} | Modelo: {cfg.get('model') or '(padrao)'}\n"
+                    f"Ferramentas locais (allow_tools): {cfg['allow_tools']}"
+                )
+            elif q_low in ("/arquivos", "/files"):
+                with lock:
                     files = client.list_private_files("/")
-                    if not files:
-                        reply = "Sua area de Arquivos Privados esta vazia."
-                    else:
-                        lines = [f"- {f.get('fullname') or f.get('filename')} ({f.get('size', 0)} B)" for f in files]
-                        reply = "Arquivos privados no Moodle:\n" + "\n".join(lines)
+                if not files:
+                    reply = "Sua area de Arquivos Privados esta vazia."
                 else:
-                    reply = run_agent(query, cfg, history=msgs[:idx])
-
-                chunks = split_chunks(reply, cfg["max_reply_chars"])
-                for i, chunk in enumerate(chunks):
-                    part_label = f" ({i + 1}/{len(chunks)})" if len(chunks) > 1 else ""
-                    client.send_message(f"{bot_tag}{part_label} {chunk}")
-                print(f"[RESPONDIDO] {reply[:140]}")
-
-        except KeyboardInterrupt:
-            break
-        except Exception as exc:
-            print(f"[AVISO] Erro no ciclo de polling: {exc}")
-
-        for _ in range(interval):
+                    lines = [f"- {f.get('fullname') or f.get('filename')} ({f.get('size', 0)} B)" for f in files]
+                    reply = "Arquivos privados no Moodle:\n" + "\n".join(lines)
+            else:
+                reply = run_agent(query, cfg, history=history)
+                mins = max(1, round((time.time() - t0) / 60))
+                reply = f"TERMINEI (levou ~{mins} min). {reply}"
             if not running:
-                break
-            time.sleep(1)
+                break  # encerrando: deixa o pedido pendente para retomar depois
+            _send(reply)
+            print(f"[RESPONDIDO] {reply[:140]}")
+            if mid in state["pending"]:
+                state["pending"].remove(mid)
+            save_state(state, state_file)
+        except Exception as exc:
+            print(f"[AVISO] Erro ao processar {mid}: {exc}")
+            try:
+                _send(f"Deu erro ao processar sua mensagem: {exc}")
+            except Exception:
+                pass
+            if mid in state["pending"]:
+                state["pending"].remove(mid)
+            save_state(state, state_file)
+        finally:
+            busy["on"] = False
 
     print("Monitor encerrado.")
 
