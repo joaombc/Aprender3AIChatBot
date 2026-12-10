@@ -120,6 +120,10 @@ Logs em `moodle_bot.log`. Para parar/desativar:
 launchctl unload ~/Library/LaunchAgents/com.moodle.aibot.plist
 ```
 
+> **Atenção (macOS):** serviços do `launchd` não conseguem ler `~/Desktop`, `~/Downloads` nem `~/Documents` (proteção TCC). Instale o bot fora dessas pastas (ex.: `~/moodle-ai-bot`) e copie para o `workspace_dir` os arquivos que a IA precisar ler.
+
+Para o bot rodar 24/7 com o Mac na tomada, use também o exemplo [`examples/com.moodle.aibot.caffeinate.plist`](examples/com.moodle.aibot.caffeinate.plist), que impede o Mac de dormir.
+
 ### Windows (PowerShell)
 ```powershell
 python -u moodle_bot.py watch
@@ -292,9 +296,18 @@ Ou lendo via `stdin`:
 | Mensagem no chat | Ação |
 | :--- | :--- |
 | `/ajuda` ou `/help` | Mostra a lista de comandos disponíveis |
-| `/status` | Mostra backend ativo, modelo, `allow_tools` e tempo de execução |
+| `/status` | Mostra backend ativo, modelo, `allow_tools`, tempo de execução e tamanho da fila |
 | `/arquivos` ou `/files` | Lista todos os arquivos da sua área de Arquivos Privados |
 | Qualquer outro texto | Enviado ao agente/modelo configurado (respeitando `prefix`, se definido) |
+
+**Confirmação e fila.** Assim que recebe uma mensagem, o bot responde no chat:
+`[AI] Recebi sua mensagem e ja estou nela...`, informando quantos pedidos estão na frente.
+Os pedidos são resolvidos um de cada vez, em ordem, e ao final chega
+`[AI] TERMINEI (levou ~N min). ...`. Pedidos interrompidos por um reinício ficam
+salvos em `.moodle_bot_state.json` e são retomados automaticamente.
+
+Para um exemplo de configuração que entrega toda resposta como arquivo nos Arquivos
+Privados, veja [`examples/config.agy-arquivos-privados.json`](examples/config.agy-arquivos-privados.json).
 
 ### Comandos na linha de comando (CLI)
 ```bash

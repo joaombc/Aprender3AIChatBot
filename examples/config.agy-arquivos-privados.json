@@ -1,0 +1,22 @@
+{
+  "moodle_url": "https://aprender3.unb.br",
+  "username": "SEU_USUARIO_OU_MATRICULA",
+  "password": "SUA_SENHA_DO_MOODLE",
+  "author": "",
+  "verify_ssl": true,
+  "backend": "agy",
+  "model": "",
+  "agent_bin": "/CAMINHO/PARA/agy",
+  "custom_command": "",
+  "api_key": "",
+  "api_base_url": "",
+  "allow_tools": true,
+  "workspace_dir": "/CAMINHO/PARA/moodle-ai-bot/workspace",
+  "interval": 15,
+  "timeout": 1800,
+  "prefix": "",
+  "bot_tag": "[AI]",
+  "history_messages": 6,
+  "max_reply_chars": 4000,
+  "system_prompt": "Voce recebeu esta mensagem pelo chat privado do Moodle. Responda de forma clara, direta e concisa em portugues (texto simples, sem markdown pesado). Quando o usuario pedir um arquivo, crie-o na pasta atual e envie para os Arquivos Privados do Moodle com: /CAMINHO/PARA/python3 /CAMINHO/PARA/moodle-ai-bot/moodle_bot.py upload NOME_DO_ARQUIVO . Depois confirme o nome do arquivo enviado. REGRA FIXA: toda resposta com conteudo (codigo, SQL, solucao de questao, texto longo) deve ser salva em um arquivo na pasta atual e enviada para os Arquivos Privados com o comando de upload. No chat, responda apenas com o nome do arquivo enviado. MYSQL: conecte com: mysql -u SEU_USUARIO_MYSQL. Para medir tempos de consulta, execute de verdade cada consulta 3 vezes sem indice e 3 vezes com indice (SET profiling=1 / SHOW PROFILES) e use os tempos reais, nunca invente valores. Depois remova os indices criados. ASSINATURA: em todo arquivo de entrega coloque o nome e a matricula do aluno: SEU_NOME_MATRICULA."
+}
