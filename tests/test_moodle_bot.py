@@ -42,14 +42,17 @@ class FakeMoodle:
         self.lock = threading.Lock()
         self.msgs = [{"id": 1, "text": "mensagem antiga"}]
         self.sent = []
-        self.next_bot_id = 10_000
+        self.next_id = 100  # um contador só, como no Moodle real
         self.down = 0          # próximas N leituras falham com timeout
         self.send_fail = 0     # próximos N envios falham com erro de rede
         self.relogins = 0
         self.files = files or {}
 
-    def user_says(self, mid, text):
+    def user_says(self, text, mid=None):
         with self.lock:
+            if mid is None:
+                self.next_id += 1
+                mid = self.next_id
             self.msgs.append({"id": mid, "text": text})
 
     def get_messages(self, limit=10):
@@ -64,8 +67,8 @@ class FakeMoodle:
             if self.send_fail:
                 self.send_fail -= 1
                 raise urllib.error.URLError("rede caiu")
-            self.next_bot_id += 1
-            self.msgs.append({"id": self.next_bot_id, "text": text})
+            self.next_id += 1
+            self.msgs.append({"id": self.next_id, "text": text})
             self.sent.append(text)
 
     def connect(self):
@@ -111,6 +114,7 @@ class DaemonCase(unittest.TestCase):
         self.fake = fake
         t = threading.Thread(target=mb.cmd_watch, args=(fake, self.cfg, self.state_file, self.stop), daemon=True)
         t.start()
+        self.addCleanup(lambda: (self.stop.set(), t.join(3)))
         self.assertTrue(wait_until(lambda: any("Monitorando" in l for l in self.logs)))
         return t
 
@@ -208,10 +212,10 @@ class TestDaemon(DaemonCase):
         self.agent = lambda q: (gate.wait(5), f"feito {q}")[1]
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, "q1")
+        fake.user_says("q1")
         self.assertTrue(wait_until(lambda: len(self.prompts) == 1))
-        fake.user_says(3, "q2")
-        fake.user_says(4, "q3")
+        fake.user_says("q2")
+        fake.user_says("q3")
         self.assertTrue(wait_until(lambda: sum("Recebi" in t for t in fake.sent) == 3))
         acks = [t for t in fake.sent if "Recebi" in t]
         self.assertIn("Vou comecar agora", acks[0])
@@ -226,8 +230,8 @@ class TestDaemon(DaemonCase):
     def test_ignora_mensagens_do_proprio_bot(self):
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, "[AI] resposta antiga")
-        fake.user_says(3, "pergunta de verdade")
+        fake.user_says("[AI] resposta antiga")
+        fake.user_says("pergunta de verdade")
         self.assertTrue(self.finished(1))
         self.assertEqual(len(self.prompts), 1)
         self.assertIn("pergunta de verdade", self.prompts[0])
@@ -235,7 +239,7 @@ class TestDaemon(DaemonCase):
     def test_comando_status_responde_sem_confirmacao(self):
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, "/status")
+        fake.user_says("/status")
         self.assertTrue(wait_until(lambda: any("Daemon ativo" in t for t in fake.sent)))
         self.assertFalse(any("Recebi" in t for t in fake.sent))
         self.assertEqual(self.prompts, [])
@@ -244,7 +248,7 @@ class TestDaemon(DaemonCase):
         with open(self.state_file, "w") as f:
             json.dump({"last_message_id": 5, "pending": [5]}, f)
         fake = FakeMoodle()
-        fake.user_says(5, "pedido interrompido")
+        fake.user_says(mid=5, text="pedido interrompido")
         self.start(fake)
         self.assertTrue(self.finished(1))
         self.assertIn("RETOMANDO 5", self.log)
@@ -256,7 +260,7 @@ class TestDaemon(DaemonCase):
         self.agent = boom
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, "faz algo")
+        fake.user_says("faz algo")
         self.assertTrue(wait_until(lambda: any("Deu erro" in t for t in fake.sent)))
         self.assertTrue(wait_until(lambda: self.pending() == []))
 
@@ -265,7 +269,7 @@ class TestDaemon(DaemonCase):
         self.agent = lambda q: "palavra " * 200
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, "texto grande")
+        fake.user_says("texto grande")
         self.assertTrue(wait_until(lambda: any(t.startswith("[AI] (cont.)") for t in fake.sent)))
 
     # ---- issue #1
@@ -275,7 +279,7 @@ class TestDaemon(DaemonCase):
             z.writestr("enunciado.sql", "-- questao")
         fake = FakeMoodle(files={"projeto_X.zip": buf.getvalue()})
         self.start(fake)
-        fake.user_says(2, r"C:\Users\Alunos\Desktop\projeto_X resolva")
+        fake.user_says(r"C:\Users\Alunos\Desktop\projeto_X resolva")
         self.assertTrue(self.finished(1))
         self.assertTrue(os.path.isfile(os.path.join(self.cfg["workspace_dir"], "projeto_X", "enunciado.sql")))
         self.assertIn("./projeto_X", self.prompts[0])
@@ -283,7 +287,7 @@ class TestDaemon(DaemonCase):
     def test_caminho_de_outro_pc_sem_arquivo_recebe_instrucoes(self):
         fake = FakeMoodle()
         self.start(fake)
-        fake.user_says(2, r"D:\outro\pasta_inexistente resolva")
+        fake.user_says(r"D:\outro\pasta_inexistente resolva")
         self.assertTrue(wait_until(lambda: any("Nao consigo abrir" in t for t in fake.sent)))
         self.assertEqual(self.prompts, [])
 
@@ -292,7 +296,7 @@ class TestDaemon(DaemonCase):
         fake = FakeMoodle()
         self.start(fake)
         fake.down = 3
-        fake.user_says(2, "pergunta durante a queda")
+        fake.user_says("pergunta durante a queda")
         self.assertTrue(self.finished(1))
         self.assertIn("Falha 3 seguida(s)", self.log)
         self.assertIn("Conexao restabelecida apos 3 falha(s)", self.log)
@@ -302,7 +306,7 @@ class TestDaemon(DaemonCase):
         fake = FakeMoodle()
         self.start(fake)
         fake.send_fail = 2
-        fake.user_says(2, "pergunta")
+        fake.user_says("pergunta")
         self.assertTrue(self.finished(1))
         self.assertIn("nova tentativa 2/5", self.log)
 
