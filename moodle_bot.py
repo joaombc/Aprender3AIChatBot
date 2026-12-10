@@ -921,14 +921,29 @@ def cmd_status(client: MoodleClient, cfg: Dict[str, Any]) -> None:
         print(f"  [{kind}] {f.get('fullname') or f.get('filename')} ({f.get('size', 0)} bytes)")
 
 
+QUICK_COMMANDS = ("/ajuda", "/help", "/status", "/arquivos", "/files", "/recarregar", "/reload")
+
+
 def cmd_watch(
     client: MoodleClient,
     cfg: Dict[str, Any],
     state_file: str,
     stop: Optional[threading.Event] = None,
+    config_path: Optional[str] = None,
+    overrides: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Loop do daemon. `stop` permite encerrar de fora (usado nos testes)."""
+    """Loop do daemon.
+
+    `stop` permite encerrar de fora (testes). Com `config_path`, o config.json e
+    recarregado entre um pedido e outro quando muda, com SIGHUP ou com /recarregar;
+    `overrides` (opcoes da linha de comando) continuam valendo depois de recarregar.
+    """
     stop = stop or threading.Event()
+    overrides = dict(overrides or {})
+    reload_flag = threading.Event()
+
+    def _handle_hup(_signum, _frame):
+        reload_flag.set()
 
     def _handle_stop(signum, _frame):
         print(f"\nSinal {signum} recebido. Encerrando daemon...")
@@ -937,6 +952,8 @@ def cmd_watch(
     try:
         signal.signal(signal.SIGTERM, _handle_stop)
         signal.signal(signal.SIGINT, _handle_stop)
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, _handle_hup)
     except ValueError:
         pass  # fora da thread principal (testes): encerra via `stop`
 
@@ -948,10 +965,8 @@ def cmd_watch(
         save_state(state, state_file)
         print(f"Inicializado no last_message_id={state['last_message_id']} (ignorando historico antigo).")
 
-    bot_tag = cfg["bot_tag"]
-    prefix = cfg["prefix"]
-    interval = cfg["interval"]
     started_at = time.time()
+    interval, prefix = cfg["interval"], cfg["prefix"]
 
     print(
         f"Monitorando chat pessoal (conv={client.conversation_id}) a cada {interval}s "
@@ -968,7 +983,8 @@ def cmd_watch(
 
     def _send(text: str, tries: int = 5) -> None:
         for i, chunk in enumerate(split_chunks(text, cfg["max_reply_chars"])):
-            body = f"{bot_tag} {chunk}" if i == 0 else f"{bot_tag} (cont.) {chunk}"
+            tag = cfg["bot_tag"]
+            body = f"{tag} {chunk}" if i == 0 else f"{tag} (cont.) {chunk}"
             for attempt in range(1, tries + 1):
                 try:
                     with lock:
@@ -983,7 +999,8 @@ def cmd_watch(
 
     def _query_of(m: Dict[str, Any]) -> Optional[str]:
         text = strip_html(m.get("text", ""))
-        if not text or text.startswith(bot_tag):
+        prefix = cfg["prefix"]
+        if not text or text.startswith(cfg["bot_tag"]):
             return None
         if prefix:
             if not text.startswith(prefix):
@@ -1027,16 +1044,16 @@ def cmd_watch(
                     print(f"[NOVA MSG {mid}] {q}")
                     ahead = work.qsize() + (1 if busy["on"] else 0)
                     work.put((mid, q, msgs[:idx]))
-                    if q.lower() not in ("/ajuda", "/help", "/status", "/arquivos", "/files"):
+                    if q.lower() not in QUICK_COMMANDS:
                         fila = "Vou comecar agora." if ahead == 0 else f"Tem {ahead} pedido(s) na sua frente; respondo em ordem."
                         _send(f"Recebi sua mensagem e ja estou nela. {fila} Te aviso aqui quando terminar.")
                 if failures:
                     print(f"[OK] Conexao restabelecida apos {failures} falha(s) seguida(s).")
                 failures = 0
-                delay = interval
+                delay = cfg["interval"]
             except Exception as exc:
                 failures += 1
-                delay = backoff_delay(failures, interval)
+                delay = backoff_delay(failures, cfg["interval"])
                 print(f"[AVISO] Falha {failures} seguida(s) no polling: {exc} | nova tentativa em {delay:.0f}s")
                 if failures % 3 == 0:
                     try:
@@ -1049,7 +1066,59 @@ def cmd_watch(
     busy = {"on": False}
     threading.Thread(target=_poller, daemon=True).start()
 
+    def _config_mtime() -> float:
+        try:
+            return os.path.getmtime(config_path) if config_path else 0.0
+        except OSError:
+            return 0.0
+
+    seen_mtime = {"v": _config_mtime(), "checked": time.time()}
+
+    def _reload(reason: str) -> str:
+        """Le o config.json de novo. Se der erro, mantem a configuracao atual."""
+        seen_mtime["v"] = _config_mtime()
+        try:
+            new = load_config(config_path)
+        except Exception as exc:
+            msg = f"Nao recarreguei o config.json ({exc}); continuo com a configuracao anterior."
+            print(f"[CONFIG] {msg}")
+            return msg
+        new.update(overrides)
+        relogin = any(new.get(k) != cfg.get(k) for k in ("moodle_url", "username", "password", "verify_ssl"))
+        changed = sorted(k for k in set(new) | set(cfg) if new.get(k) != cfg.get(k))  # so nomes, nunca valores
+        cfg.clear()
+        cfg.update(new)
+        os.makedirs(cfg.get("workspace_dir") or ".", exist_ok=True)
+        if relogin:
+            with lock:
+                client.base_url = cfg["moodle_url"]
+                client.username, client.password = cfg["username"], cfg["password"]
+                client.connect()
+        resumo = ", ".join(changed) if changed else "nada mudou"
+        print(f"[CONFIG] Recarregado ({reason}): {resumo}")
+        return (
+            f"Configuracao recarregada. Mudou: {resumo}. Backend: {cfg['backend']} | "
+            f"Modelo: {cfg.get('model') or '(padrao)'} | timeout: {cfg['timeout']}s"
+        )
+
+    def _maybe_reload() -> None:
+        if not config_path:
+            return
+        if reload_flag.is_set():
+            reload_flag.clear()
+            _reload("SIGHUP")
+            return
+        now = time.time()
+        if now - seen_mtime["checked"] >= 2:
+            seen_mtime["checked"] = now
+            if _config_mtime() != seen_mtime["v"]:
+                _reload("config.json alterado")
+
     while not stop.is_set():
+        try:
+            _maybe_reload()
+        except Exception as exc:
+            print(f"[CONFIG] Falha ao recarregar: {exc}")
         try:
             mid, query, history = work.get(timeout=0.2)
         except _queue.Empty:
@@ -1063,9 +1132,12 @@ def cmd_watch(
                     "Comandos disponiveis no Moodle AI Bot:\n"
                     "- /arquivos ou /files: lista seus Arquivos Privados no Moodle\n"
                     "- /status: mostra backend, modelo e tempo ativo do daemon\n"
+                    "- /recarregar: le o config.json de novo sem reiniciar\n"
                     "- /ajuda ou /help: exibe esta ajuda\n"
                     "- Qualquer outra mensagem: enviada ao agente de IA configurado."
                 )
+            elif q_low in ("/recarregar", "/reload"):
+                reply = _reload("/recarregar") if config_path else "Recarregar so funciona com o daemon iniciado por config.json."
             elif q_low == "/status":
                 uptime_min = int((time.time() - started_at) // 60)
                 reply = (
@@ -1181,19 +1253,21 @@ def main() -> None:
         return
 
     cfg = load_config(args.config)
+    overrides: Dict[str, Any] = {}
     if args.cmd == "watch":
         if args.interval is not None:
-            cfg["interval"] = max(3, args.interval)
+            overrides["interval"] = max(3, args.interval)
         if args.backend is not None:
-            cfg["backend"] = args.backend
+            overrides["backend"] = args.backend
         if args.model is not None:
-            cfg["model"] = args.model
+            overrides["model"] = args.model
         if args.prefix is not None:
-            cfg["prefix"] = args.prefix
+            overrides["prefix"] = args.prefix
         if args.timeout is not None:
-            cfg["timeout"] = max(10, args.timeout)
+            overrides["timeout"] = max(10, args.timeout)
         if args.allow_tools is not None:
-            cfg["allow_tools"] = args.allow_tools
+            overrides["allow_tools"] = args.allow_tools
+        cfg.update(overrides)
 
     client = MoodleClient(
         base_url=cfg["moodle_url"],
@@ -1222,7 +1296,7 @@ def main() -> None:
         res = client.send_message(args.message)
         print("Mensagem enviada:", res)
     elif args.cmd == "watch":
-        cmd_watch(client, cfg, state_file=args.state)
+        cmd_watch(client, cfg, state_file=args.state, config_path=args.config, overrides=overrides)
 
 
 if __name__ == "__main__":

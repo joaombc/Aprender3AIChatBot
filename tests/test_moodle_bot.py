@@ -110,9 +110,10 @@ class DaemonCase(unittest.TestCase):
         self.stop = threading.Event()
         self.addCleanup(self.stop.set)
 
-    def start(self, fake):
+    def start(self, fake, **kwargs):
         self.fake = fake
-        t = threading.Thread(target=mb.cmd_watch, args=(fake, self.cfg, self.state_file, self.stop), daemon=True)
+        t = threading.Thread(target=mb.cmd_watch, args=(fake, self.cfg, self.state_file, self.stop),
+                             kwargs=kwargs, daemon=True)
         t.start()
         self.addCleanup(lambda: (self.stop.set(), t.join(3)))
         self.assertTrue(wait_until(lambda: any("Monitorando" in l for l in self.logs)))
@@ -366,6 +367,81 @@ class TestDaemon(DaemonCase):
         fake.user_says("pergunta")
         self.assertTrue(self.finished(1))
         self.assertIn("nova tentativa 2/5", self.log)
+
+
+
+class TestRecarregarConfig(DaemonCase):
+    def write_config(self, **values):
+        base = {"moodle_url": "https://moodle.invalid", "username": "u", "password": "segredo-1",
+                "backend": "agy", "workspace_dir": self.cfg["workspace_dir"], "system_prompt": "PROMPT-A"}
+        base.update(values)
+        with open(self.config_path, "w") as f:
+            json.dump(base, f)
+        # garante mtime diferente mesmo em sistemas de arquivos com resolucao de 1 s
+        st = os.stat(self.config_path)
+        os.utime(self.config_path, (st.st_atime, st.st_mtime + self.bump))
+        self.bump += 2
+
+    def setUp(self):
+        super().setUp()
+        self.bump = 0
+        self.config_path = os.path.join(self.tmp, "config.json")
+        self.write_config()
+        self.cfg = mb.load_config(self.config_path)
+        self.cfg["interval"] = 0.05
+        self.overrides = {"interval": 0.05}
+        self.agent_prompts = []
+        p = mock.patch.object(mb, "run_agent", lambda q, cfg, history=None: (self.agent_prompts.append(cfg["system_prompt"]), "ok")[1])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_config_alterado_vale_no_proximo_pedido(self):
+        fake = FakeMoodle()
+        self.start(fake, config_path=self.config_path, overrides=self.overrides)
+        fake.user_says("primeiro")
+        self.assertTrue(self.finished(1))
+        self.write_config(system_prompt="PROMPT-B")
+        self.assertTrue(wait_until(lambda: "Recarregado (config.json alterado)" in self.log, 8))
+        fake.user_says("segundo")
+        self.assertTrue(self.finished(2))
+        self.assertEqual(self.agent_prompts, ["PROMPT-A", "PROMPT-B"])
+        self.assertEqual(self.cfg["interval"], 0.05)  # opcao da linha de comando continua valendo
+
+    def test_comando_recarregar_no_chat(self):
+        fake = FakeMoodle()
+        self.start(fake, config_path=self.config_path, overrides=self.overrides)
+        with open(self.config_path) as f:
+            data = json.load(f)
+        data["timeout"] = 900
+        with open(self.config_path, "w") as f:
+            json.dump(data, f)
+        fake.user_says("/recarregar")
+        self.assertTrue(wait_until(lambda: any("Configuracao recarregada" in t for t in fake.sent)))
+        reply = next(t for t in fake.sent if "Configuracao recarregada" in t)
+        self.assertIn("timeout: 900s", reply)
+        self.assertFalse(any("Recebi" in t for t in fake.sent))
+        self.assertNotIn("segredo", reply)
+
+    def test_json_quebrado_mantem_config_anterior(self):
+        fake = FakeMoodle()
+        self.start(fake, config_path=self.config_path, overrides=self.overrides)
+        with open(self.config_path, "w") as f:
+            f.write("{ isso nao e json")
+        fake.user_says("/recarregar")
+        self.assertTrue(wait_until(lambda: any("Nao recarreguei" in t for t in fake.sent)))
+        fake.user_says("pergunta")
+        self.assertTrue(self.finished(1))
+        self.assertEqual(self.agent_prompts, ["PROMPT-A"])
+
+    def test_troca_de_senha_refaz_login_sem_mostrar_a_senha(self):
+        fake = FakeMoodle()
+        fake.base_url, fake.username, fake.password = "https://moodle.invalid", "u", "segredo-1"
+        self.start(fake, config_path=self.config_path, overrides=self.overrides)
+        self.write_config(password="segredo-2")
+        self.assertTrue(wait_until(lambda: fake.relogins == 1, 8))
+        self.assertEqual(fake.password, "segredo-2")
+        self.assertIn("password", self.log)
+        self.assertNotIn("segredo", self.log)
 
 
 if __name__ == "__main__":

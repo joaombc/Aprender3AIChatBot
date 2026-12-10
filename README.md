@@ -300,6 +300,7 @@ Ou lendo via `stdin`:
 | `/ajuda` ou `/help` | Mostra a lista de comandos disponíveis |
 | `/status` | Mostra backend ativo, modelo, `allow_tools`, tempo de execução e tamanho da fila |
 | `/arquivos` ou `/files` | Lista todos os arquivos da sua área de Arquivos Privados |
+| `/recarregar` ou `/reload` | Lê o `config.json` de novo, sem reiniciar o daemon |
 | Qualquer outro texto | Enviado ao agente/modelo configurado (respeitando `prefix`, se definido) |
 
 **Confirmação e fila.** Assim que recebe uma mensagem, o bot responde no chat:
@@ -313,6 +314,13 @@ seus Arquivos Privados (ex.: `C:\Users\Alunos\Desktop\projeto_X` com `projeto_X.
 o bot baixa o arquivo para o `workspace_dir` antes de chamar a IA e descompacta se for `.zip`.
 Se a mensagem citar um caminho de outra máquina e nenhum arquivo com esse nome estiver lá,
 o bot responde explicando como enviar.
+
+**Mudar a configuração sem reiniciar.** Edite e salve o `config.json`: o bot percebe a
+mudança e passa a usar a nova configuração no próximo pedido (um pedido em andamento
+termina com a configuração antiga). Também dá para forçar com `/recarregar` no chat ou com
+`kill -HUP <pid>`. Se o arquivo tiver um erro de JSON, o bot avisa e continua com a
+configuração anterior. Se o usuário ou a senha mudarem, ele faz login de novo. Opções passadas
+na linha de comando (`--interval`, `--backend` etc.) continuam valendo depois de recarregar.
 
 **Placeholders no `system_prompt`.** Escreva `{python}`, `{bot}` e `{workspace}` em vez
 de caminhos fixos. Na execução, o bot troca pelo Python que o está rodando, pelo caminho
