@@ -35,6 +35,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -188,9 +189,25 @@ def load_state(state_file: str = DEFAULT_STATE_FILE) -> Dict[str, Any]:
     return {"last_message_id": 0}
 
 
+_STATE_LOCK = threading.Lock()
+
+
 def save_state(state: Dict[str, Any], state_file: str = DEFAULT_STATE_FILE) -> None:
-    with open(state_file, "w", encoding="utf-8") as fh:
-        json.dump(state, fh, indent=2)
+    """Grava de forma atomica: quem le nunca ve o arquivo pela metade, nem se o Mac cair no meio."""
+    with _STATE_LOCK:
+        data = json.dumps(state, indent=2)
+        folder = os.path.dirname(os.path.abspath(state_file))
+        fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, state_file)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
 
 def is_transient(exc: BaseException) -> bool:

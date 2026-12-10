@@ -200,6 +200,37 @@ class TestPlaceholders(unittest.TestCase):
         self.assertIn("{python} {bot} upload", json.loads(text)["system_prompt"])
 
 
+class TestEstado(unittest.TestCase):
+    def test_gravacao_atomica_sob_concorrencia(self):
+        path = os.path.join(tempfile.mkdtemp(), "state.json")
+        state = {"last_message_id": 0, "pending": []}
+        mb.save_state(state, path)
+        stop, errors = threading.Event(), []
+
+        def writer():
+            for i in range(300):
+                state["last_message_id"] = i
+                state["pending"] = list(range(i % 50))
+                mb.save_state(state, path)
+            stop.set()
+
+        def reader():
+            while not stop.is_set():
+                try:
+                    with open(path) as f:
+                        json.load(f)
+                except Exception as exc:  # arquivo pela metade
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=writer), threading.Thread(target=writer), threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual([f for f in os.listdir(os.path.dirname(path)) if f.endswith(".tmp")], [])
+
+
 class _Opener:
     def __init__(self, fails):
         self.fails, self.calls = fails, 0
