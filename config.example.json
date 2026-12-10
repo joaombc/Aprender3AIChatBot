@@ -1,0 +1,24 @@
+{
+  "moodle_url": "https://aprender3.unb.br",
+  "username": "SEU_USUARIO_OU_MATRICULA",
+  "password": "SUA_SENHA_DO_MOODLE",
+  "author": "",
+  "verify_ssl": true,
+
+  "backend": "agy",
+  "model": "",
+  "agent_bin": "",
+  "custom_command": "",
+  "api_key": "",
+  "api_base_url": "",
+
+  "allow_tools": false,
+  "workspace_dir": ".",
+  "interval": 15,
+  "timeout": 300,
+  "prefix": "",
+  "bot_tag": "[AI]",
+  "history_messages": 6,
+  "max_reply_chars": 4000,
+  "system_prompt": "Voce recebeu esta mensagem pelo chat privado do Moodle. Responda de forma clara, direta e concisa em portugues (texto simples, sem markdown pesado)."
+}

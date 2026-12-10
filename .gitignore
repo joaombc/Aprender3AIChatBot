@@ -1,0 +1,22 @@
+# Credenciais e configuracoes pessoais (NUNCA subir para Git)
+config.json
+.env
+
+# Estado local, PID e logs do daemon
+.moodle_bot_state.json
+.moodle_bot.pid
+moodle_bot.log
+*.log
+
+# Python e empacotamento
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+dist/
+
+# Arquivos locais deste Mac (dados pessoais e trabalhos)
+workspace/
+launchd_desativado/
+.DS_Store
