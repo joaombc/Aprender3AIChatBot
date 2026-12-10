@@ -232,6 +232,101 @@ class TestEstado(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(os.path.dirname(path)) if f.endswith(".tmp")], [])
 
 
+class FakeVault:
+    """Imita os comandos `security` (macOS) e `secret-tool` (Linux) em memoria."""
+
+    def __init__(self):
+        self.items, self.calls = {}, []
+
+    def run(self, cmd, input=None, capture_output=True, text=True, timeout=None):
+        self.calls.append((cmd, input))
+        ok = lambda out="": mock.Mock(returncode=0, stdout=out, stderr="")
+        missing = mock.Mock(returncode=44, stdout="", stderr="not found")
+        if cmd[:2] == ["security", "-i"]:
+            import shlex
+            args = shlex.split(input)
+            rest = [a for a in args[1:] if a != "-U"]  # -U nao tem valor
+            opt = dict(zip(rest[::2], rest[1::2]))
+            self.items[(opt["-s"], opt["-a"])] = opt["-w"]
+            return ok()
+        if cmd[:2] == ["security", "find-generic-password"]:
+            key = (cmd[cmd.index("-s") + 1], cmd[cmd.index("-a") + 1])
+            return ok(self.items[key] + "\n") if key in self.items else missing
+        if cmd[:2] == ["secret-tool", "store"]:
+            self.items[(cmd[cmd.index("service") + 1], cmd[cmd.index("username") + 1])] = input
+            return ok()
+        if cmd[:2] == ["secret-tool", "lookup"]:
+            key = (cmd[cmd.index("service") + 1], cmd[cmd.index("username") + 1])
+            return ok(self.items[key]) if key in self.items else missing
+        raise AssertionError(f"comando inesperado: {cmd}")
+
+
+class TestCofreDeSenha(unittest.TestCase):
+    URL = "https://aprender.example.edu"
+    SENHA = 'a b"c\\d $e\'f'
+
+    def setUp(self):
+        self.vault = FakeVault()
+        for p in (mock.patch.object(mb.subprocess, "run", self.vault.run),
+                  mock.patch.object(mb.shutil, "which", lambda name: "/usr/bin/" + name)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.tmp = tempfile.mkdtemp()
+        self.config_path = os.path.join(self.tmp, "config.json")
+
+    def write_config(self, password):
+        with open(self.config_path, "w") as f:
+            json.dump({"moodle_url": self.URL, "username": "aluno", "password": password, "backend": "agy"}, f)
+
+    def assert_nunca_na_linha_de_comando(self):
+        for cmd, _stdin in self.vault.calls:
+            self.assertNotIn(self.SENHA, " ".join(cmd))
+
+    def test_servico_usa_o_host_do_moodle(self):
+        self.assertEqual(mb.secret_service(self.URL + "/"), "moodle-ai-bot:aprender.example.edu")
+
+    def test_macos_guarda_e_le_com_caracteres_especiais(self):
+        with mock.patch.object(mb.sys, "platform", "darwin"):
+            mb.secret_set(self.URL, "aluno", self.SENHA)
+            self.assertEqual(mb.secret_get(self.URL, "aluno"), self.SENHA)
+            self.assertEqual(mb.secret_get(self.URL, "outro"), "")
+        self.assert_nunca_na_linha_de_comando()
+
+    def test_linux_secret_tool(self):
+        with mock.patch.object(mb.sys, "platform", "linux"):
+            mb.secret_set(self.URL, "aluno", self.SENHA)
+            self.assertEqual(mb.secret_get(self.URL, "aluno"), self.SENHA)
+        self.assert_nunca_na_linha_de_comando()
+
+    def test_load_config_busca_no_cofre_quando_senha_vazia(self):
+        with mock.patch.object(mb.sys, "platform", "darwin"):
+            mb.secret_set(self.URL, "aluno", self.SENHA)
+            self.write_config("")
+            self.assertEqual(mb.load_config(self.config_path)["password"], self.SENHA)
+
+    def test_senha_no_config_tem_prioridade(self):
+        with mock.patch.object(mb.sys, "platform", "darwin"):
+            mb.secret_set(self.URL, "aluno", self.SENHA)
+            self.write_config("senha-do-arquivo")
+            self.assertEqual(mb.load_config(self.config_path)["password"], "senha-do-arquivo")
+
+    def test_set_password_from_config_move_a_senha(self):
+        with mock.patch.object(mb.sys, "platform", "darwin"), mock.patch.object(mb, "print", lambda *a, **k: None, create=True):
+            self.write_config(self.SENHA)
+            mb.cmd_set_password(self.config_path, from_config=True)
+            with open(self.config_path) as f:
+                self.assertEqual(json.load(f)["password"], "")
+            self.assertEqual(oct(os.stat(self.config_path).st_mode & 0o777), "0o600")
+            self.assertEqual(mb.load_config(self.config_path)["password"], self.SENHA)
+        self.assert_nunca_na_linha_de_comando()
+
+    def test_sem_cofre_disponivel(self):
+        with mock.patch.object(mb.sys, "platform", "win32"), mock.patch.object(mb.shutil, "which", lambda n: None):
+            self.assertEqual(mb.secret_get(self.URL, "aluno"), "")
+            with self.assertRaises(RuntimeError):
+                mb.secret_set(self.URL, "aluno", "x")
+
+
 class _Opener:
     def __init__(self, fails):
         self.fails, self.calls = fails, 0

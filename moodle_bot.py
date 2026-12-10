@@ -125,6 +125,59 @@ def load_dotenv(env_path: str = DEFAULT_ENV_FILE) -> None:
             os.environ.setdefault(key, val)
 
 
+# --------------------------------------------------------------------------
+# Senha fora do config.json: Keychain (macOS) ou libsecret/secret-tool (Linux)
+# --------------------------------------------------------------------------
+def secret_service(moodle_url: str) -> str:
+    host = urllib.parse.urlparse(moodle_url).netloc or moodle_url
+    return f"moodle-ai-bot:{host}"
+
+
+def _security_quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def secret_get(moodle_url: str, username: str) -> str:
+    """Senha guardada no cofre do sistema, ou "" se nao houver."""
+    if not username:
+        return ""
+    svc = secret_service(moodle_url)
+    if sys.platform == "darwin":
+        cmd = ["security", "find-generic-password", "-s", svc, "-a", username, "-w"]
+    elif shutil.which("secret-tool"):
+        cmd = ["secret-tool", "lookup", "service", svc, "username", username]
+    else:
+        return ""
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return res.stdout.rstrip("\n") if res.returncode == 0 else ""
+
+
+def secret_set(moodle_url: str, username: str, password: str) -> str:
+    """Guarda a senha no cofre do sistema. A senha vai por stdin, nunca na linha de comando."""
+    svc = secret_service(moodle_url)
+    if sys.platform == "darwin":
+        line = (
+            f"add-generic-password -U -s {_security_quote(svc)} -a {_security_quote(username)} "
+            f"-l {_security_quote('Moodle AI Bot')} -w {_security_quote(password)}\n"
+        )
+        res = subprocess.run(["security", "-i"], input=line, capture_output=True, text=True, timeout=30)
+        where = "Keychain do macOS (Acesso as Chaves)"
+    elif shutil.which("secret-tool"):
+        res = subprocess.run(
+            ["secret-tool", "store", "--label=Moodle AI Bot", "service", svc, "username", username],
+            input=password, capture_output=True, text=True, timeout=30,
+        )
+        where = "cofre de senhas do sistema (libsecret)"
+    else:
+        raise RuntimeError("Nenhum cofre de senhas disponivel (macOS Keychain ou secret-tool).")
+    if res.returncode != 0 or secret_get(moodle_url, username) != password:
+        raise RuntimeError(f"Nao foi possivel guardar a senha no cofre: {res.stderr.strip() or res.returncode}")
+    return where
+
+
 def load_config(config_path: str = DEFAULT_CONFIG_FILE) -> Dict[str, Any]:
     """Combina padroes + config.json + variaveis de ambiente (.env / shell)."""
     load_dotenv(os.path.join(os.path.dirname(os.path.abspath(config_path)), ".env"))
@@ -165,6 +218,8 @@ def load_config(config_path: str = DEFAULT_CONFIG_FILE) -> Dict[str, Any]:
             cfg[cfg_key] = caster(val)
 
     cfg["moodle_url"] = str(cfg["moodle_url"]).rstrip("/")
+    if not cfg.get("password") and cfg.get("username"):
+        cfg["password"] = secret_get(cfg["moodle_url"], cfg["username"])
     cfg["verify_ssl"] = parse_bool(cfg.get("verify_ssl"), True)
     cfg["allow_tools"] = parse_bool(cfg.get("allow_tools"), False)
     cfg["interval"] = max(3, int(cfg.get("interval") or 15))
@@ -256,7 +311,8 @@ class MoodleClient:
     def connect(self) -> None:
         if not self.username or not self.password:
             raise RuntimeError(
-                "Credenciais nao configuradas. Execute 'python3 moodle_bot.py init' "
+                "Credenciais nao configuradas. Execute 'python3 moodle_bot.py init', "
+                "guarde a senha com 'python3 moodle_bot.py set-password' "
                 "ou defina MOODLE_USERNAME e MOODLE_PASSWORD."
             )
 
@@ -895,6 +951,15 @@ def cmd_init(config_path: str) -> None:
         }
     )
 
+    if password and (sys.platform == "darwin" or shutil.which("secret-tool")):
+        use_vault = input("Guardar a senha no cofre do sistema (Keychain) em vez do config.json? (S/n): ").strip().lower()
+        if use_vault in ("", "s", "sim", "y", "yes"):
+            try:
+                print(f"Senha guardada no {secret_set(new_cfg['moodle_url'], username, password)}.")
+                new_cfg["password"] = ""
+            except Exception as exc:
+                print(f"Aviso: {exc}. A senha ficara no config.json.")
+
     with open(config_path, "w", encoding="utf-8") as fh:
         json.dump(new_cfg, fh, indent=2, ensure_ascii=False)
     try:
@@ -905,6 +970,35 @@ def cmd_init(config_path: str) -> None:
     print(f"\nConfiguracao salva em: {config_path} (permissao 600)")
     print("Teste a conexao com: python3 moodle_bot.py status")
     print("Inicie o daemon com: python3 moodle_bot.py watch")
+
+
+def cmd_set_password(config_path: str, from_config: bool) -> None:
+    """Guarda a senha do Moodle no cofre do sistema e tira do config.json."""
+    file_cfg: Dict[str, Any] = {}
+    if os.path.isfile(config_path):
+        with open(config_path, "r", encoding="utf-8") as fh:
+            file_cfg = json.load(fh)
+    cfg = load_config(config_path)
+    if not cfg.get("username"):
+        raise SystemExit("Defina 'username' no config.json antes.")
+    if from_config:
+        password = file_cfg.get("password") or ""
+        if not password:
+            raise SystemExit("O config.json nao tem senha para mover.")
+    else:
+        password = getpass.getpass("Senha do Moodle (nao aparece ao digitar): ")
+        if not password or password != getpass.getpass("Repita a senha: "):
+            raise SystemExit("As senhas nao conferem (ou estao vazias). Nada foi alterado.")
+    where = secret_set(cfg["moodle_url"], cfg["username"], password)
+    if file_cfg.get("password"):
+        file_cfg["password"] = ""
+        tmp = config_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(file_cfg, fh, indent=2, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
+        print("Senha removida do config.json.")
+    print(f"Senha guardada no {where} (servico '{secret_service(cfg['moodle_url'])}', conta '{cfg['username']}').")
 
 
 def cmd_status(client: MoodleClient, cfg: Dict[str, Any]) -> None:
@@ -1207,6 +1301,8 @@ def main() -> None:
 
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="Assistente interativo para criar o config.json.")
+    p_pw = sub.add_parser("set-password", help="Guarda a senha do Moodle no Keychain/cofre e tira do config.json.")
+    p_pw.add_argument("--from-config", action="store_true", help="Move a senha que ja esta no config.json (sem digitar).")
     sub.add_parser("status", help="Testa conexao, mostra chat pessoal e Arquivos Privados.")
     sub.add_parser("files", help="Lista arquivos da area de Arquivos Privados.")
 
@@ -1250,6 +1346,9 @@ def main() -> None:
 
     if args.cmd == "init":
         cmd_init(args.config)
+        return
+    if args.cmd == "set-password":
+        cmd_set_password(args.config, args.from_config)
         return
 
     cfg = load_config(args.config)

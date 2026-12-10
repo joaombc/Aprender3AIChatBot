@@ -382,12 +382,22 @@ python3 moodle_bot.py delete arquivo.zip
 
 ## Segurança e Boas Práticas
 
-1. **Nunca compartilhe `config.json` ou `.env`:** ambos estão listados no `.gitignore` para impedir envio acidental para repositórios públicos.
-2. **Permissões de arquivo:** mantenha `chmod 600 config.json` (e `.env`) para que apenas o seu usuário do sistema operacional consiga ler suas credenciais.
-3. **Atenção ao `allow_tools: true`:**
+1. **Guarde a senha no Keychain, não no `config.json`:**
+   ```bash
+   python3 moodle_bot.py set-password               # digita a senha (não aparece na tela)
+   python3 moodle_bot.py set-password --from-config # move a senha que já está no config.json
+   ```
+   A senha vai para o Keychain do macOS (Acesso às Chaves, item `moodle-ai-bot:<host do Moodle>`)
+   ou, no Linux, para o cofre do sistema via `secret-tool` (libsecret). O campo `password` do
+   `config.json` fica vazio e o bot busca a senha no cofre ao iniciar. A senha é passada por stdin,
+   nunca na linha de comando. Se `password` estiver preenchido no `config.json` (ou em
+   `MOODLE_PASSWORD`), esse valor tem prioridade. O assistente `init` também oferece guardar no cofre.
+2. **Nunca compartilhe `config.json` ou `.env`:** ambos estão listados no `.gitignore` para impedir envio acidental para repositórios públicos.
+3. **Permissões de arquivo:** mantenha `chmod 600 config.json` (e `.env`) para que apenas o seu usuário do sistema operacional consiga ler suas credenciais.
+4. **Atenção ao `allow_tools: true`:**
    - Com `allow_tools: false` (padrão), o bot funciona em modo seguro de perguntas e respostas.
    - Com `allow_tools: true`, o agente CLI recebe permissão automática (`--dangerously-skip-permissions` / `--yolo` / `--full-auto`) para executar comandos e criar/editar arquivos dentro do `workspace_dir`. Ative apenas se confiar totalmente na segurança da sua conta do Moodle e aponte `workspace_dir` para uma pasta dedicada.
-4. **Uso de prefixo (`prefix`):** se você usa o chat pessoal do Moodle também para anotações próprias, configure `"prefix": "!ia"` para que o bot só responda quando você chamar explicitamente.
+5. **Uso de prefixo (`prefix`):** se você usa o chat pessoal do Moodle também para anotações próprias, configure `"prefix": "!ia"` para que o bot só responda quando você chamar explicitamente.
 
 ---
 
