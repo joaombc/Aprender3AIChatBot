@@ -35,6 +35,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -887,16 +888,24 @@ def cmd_status(client: MoodleClient, cfg: Dict[str, Any]) -> None:
         print(f"  [{kind}] {f.get('fullname') or f.get('filename')} ({f.get('size', 0)} bytes)")
 
 
-def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> None:
-    running = True
+def cmd_watch(
+    client: MoodleClient,
+    cfg: Dict[str, Any],
+    state_file: str,
+    stop: Optional[threading.Event] = None,
+) -> None:
+    """Loop do daemon. `stop` permite encerrar de fora (usado nos testes)."""
+    stop = stop or threading.Event()
 
     def _handle_stop(signum, _frame):
-        nonlocal running
         print(f"\nSinal {signum} recebido. Encerrando daemon...")
-        running = False
+        stop.set()
 
-    signal.signal(signal.SIGTERM, _handle_stop)
-    signal.signal(signal.SIGINT, _handle_stop)
+    try:
+        signal.signal(signal.SIGTERM, _handle_stop)
+        signal.signal(signal.SIGINT, _handle_stop)
+    except ValueError:
+        pass  # fora da thread principal (testes): encerra via `stop`
 
     state = load_state(state_file)
     msgs = client.get_messages(limit=10)
@@ -917,7 +926,6 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
         f"| prefix='{prefix or '(qualquer mensagem)'}'"
     )
 
-    import threading
     import queue as _queue
 
     lock = threading.Lock()
@@ -967,7 +975,7 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
 
     def _poller() -> None:
         failures = 0
-        while running:
+        while not stop.is_set():
             try:
                 with lock:
                     msgs = client.get_messages(limit=50)
@@ -1002,17 +1010,14 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
                             client.connect()
                     except Exception as exc2:
                         print(f"[AVISO] Relogin falhou: {exc2}")
-            for _ in range(int(delay)):
-                if not running:
-                    break
-                time.sleep(1)
+            stop.wait(delay)
 
     busy = {"on": False}
     threading.Thread(target=_poller, daemon=True).start()
 
-    while running:
+    while not stop.is_set():
         try:
-            mid, query, history = work.get(timeout=1)
+            mid, query, history = work.get(timeout=0.2)
         except _queue.Empty:
             continue
         busy["on"] = True
@@ -1065,7 +1070,7 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
                 reply = run_agent(query, cfg, history=history)
                 mins = max(1, round((time.time() - t0) / 60))
                 reply = f"TERMINEI (levou ~{mins} min). {reply}"
-            if not running:
+            if stop.is_set():
                 break  # encerrando: deixa o pedido pendente para retomar depois
             _send(reply)
             print(f"[RESPONDIDO] {reply[:140]}")

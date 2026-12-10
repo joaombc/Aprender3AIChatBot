@@ -376,6 +376,19 @@ python3 moodle_bot.py delete arquivo.zip
 
 ---
 
+## Testes
+
+Os testes usam um Moodle falso: não precisam de rede, de senha nem de IA de verdade.
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Eles cobrem a confirmação com a posição na fila, a ordem de processamento, a retomada
+após reinício, as mensagens `[AI]` ignoradas, a divisão de respostas longas, o download
+de arquivos citados e a recuperação de quedas de rede. O GitHub Actions roda os testes
+em cada push (Ubuntu e macOS, Python 3.10 e 3.12).
+
 ## Solução de Problemas
 
 - **`Executavel 'claude' (ou 'agy') nao encontrado no PATH`**
