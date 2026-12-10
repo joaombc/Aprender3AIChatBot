@@ -306,6 +306,12 @@ Os pedidos são resolvidos um de cada vez, em ordem, e ao final chega
 `[AI] TERMINEI (levou ~N min). ...`. Pedidos interrompidos por um reinício ficam
 salvos em `.moodle_bot_state.json` e são retomados automaticamente.
 
+**Arquivos de outro computador.** Se a mensagem citar o nome de um arquivo que está nos
+seus Arquivos Privados (ex.: `C:\Users\Alunos\Desktop\projeto_X` com `projeto_X.zip` enviado),
+o bot baixa o arquivo para o `workspace_dir` antes de chamar a IA e descompacta se for `.zip`.
+Se a mensagem citar um caminho de outra máquina e nenhum arquivo com esse nome estiver lá,
+o bot responde explicando como enviar.
+
 Para um exemplo de configuração que entrega toda resposta como arquivo nos Arquivos
 Privados, veja [`examples/config.agy-arquivos-privados.json`](examples/config.agy-arquivos-privados.json).
 

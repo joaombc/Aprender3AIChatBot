@@ -40,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from typing import Any, Dict, List, Optional
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -717,6 +718,75 @@ def split_chunks(text: str, max_len: int) -> List[str]:
     return chunks
 
 
+# --------------------------------------------------------------------------
+# Arquivos citados na mensagem (issue #1)
+# --------------------------------------------------------------------------
+_FOREIGN_PATH_RE = re.compile(r"(?:\b[A-Za-z]:\\[^\s]+|(?<![\w.])/(?:Users|home)/[^\s]+)")
+
+
+def _norm(text: str) -> str:
+    return text.lower().replace("\\", "/")
+
+
+def find_cited_files(query: str, files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Arquivos privados cujo nome (com ou sem extensao) aparece na mensagem."""
+    q = _norm(query)
+    found = []
+    for f in files:
+        name = f.get("fullname") or f.get("filename") or ""
+        if not name or f.get("type") == "folder":
+            continue
+        stem = os.path.splitext(name)[0]
+        if name.lower() in q or (len(stem) >= 4 and stem.lower() in q):
+            found.append(f)
+    return found
+
+
+def foreign_paths(query: str) -> List[str]:
+    """Caminhos citados que nao existem nesta maquina (ex.: C:\\Users\\... de outro PC)."""
+    out = []
+    for m in _FOREIGN_PATH_RE.findall(query):
+        path = m.rstrip(".,;:)\"'")
+        if not os.path.exists(path):
+            out.append(path)
+    return out
+
+
+def _safe_extract(zip_path: str, dest: str) -> None:
+    dest_abs = os.path.realpath(dest)
+    with zipfile.ZipFile(zip_path) as zf:
+        for member in zf.infolist():
+            target = os.path.realpath(os.path.join(dest_abs, member.filename))
+            if target != dest_abs and not target.startswith(dest_abs + os.sep):
+                raise ValueError(f"Caminho invalido dentro do zip: {member.filename}")
+        zf.extractall(dest_abs)
+
+
+def fetch_cited_files(client: "MoodleClient", query: str, workspace: str) -> List[str]:
+    """Baixa para o workspace os arquivos privados citados; descompacta .zip. Retorna caminhos locais."""
+    files = client.list_private_files("/")
+    local = []
+    for f in find_cited_files(query, files):
+        name = f.get("fullname") or f.get("filename")
+        path = client.download_private_file(name, dest_dir=workspace)
+        if name.lower().endswith(".zip"):
+            out_dir = os.path.join(workspace, os.path.splitext(os.path.basename(name))[0])
+            os.makedirs(out_dir, exist_ok=True)
+            _safe_extract(path, out_dir)
+            local.append(out_dir)
+        else:
+            local.append(path)
+    return local
+
+
+UPLOAD_HELP = (
+    "Nao consigo abrir {paths} porque esse caminho esta em outro computador, e nao achei "
+    "um arquivo com esse nome nos seus Arquivos Privados. Para eu resolver: compacte a pasta "
+    "(.zip), envie em Aprender 3 > Arquivos privados, clique em Salvar mudancas e me mande "
+    "de novo a mensagem citando o nome do arquivo."
+)
+
+
 def cmd_init(config_path: str) -> None:
     print("=== Configuracao Inicial do Moodle AI Bot ===\n")
     existing = load_config(config_path) if os.path.isfile(config_path) else dict(DEFAULT_CONFIG)
@@ -928,6 +998,25 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
                     lines = [f"- {f.get('fullname') or f.get('filename')} ({f.get('size', 0)} B)" for f in files]
                     reply = "Arquivos privados no Moodle:\n" + "\n".join(lines)
             else:
+                with lock:
+                    baixados = fetch_cited_files(client, query, cfg["workspace_dir"])
+                faltando = foreign_paths(query) if not baixados else []
+                if faltando and len(query) < 500:
+                    reply = UPLOAD_HELP.format(paths=", ".join(faltando))
+                    _send(reply)
+                    print(f"[SEM ARQUIVO] {reply[:140]}")
+                    if mid in state["pending"]:
+                        state["pending"].remove(mid)
+                    save_state(state, state_file)
+                    continue
+                if baixados:
+                    print(f"[BAIXADOS] {baixados}")
+                    rel = [os.path.relpath(b, cfg["workspace_dir"]) for b in baixados]
+                    query += (
+                        "\n\n[Arquivos citados ja baixados dos Arquivos Privados para a pasta atual: "
+                        + ", ".join("./" + r for r in rel)
+                        + ". Use estes arquivos; se a mensagem citar um caminho de outro computador, ele corresponde a eles.]"
+                    )
                 reply = run_agent(query, cfg, history=history)
                 mins = max(1, round((time.time() - t0) / 60))
                 reply = f"TERMINEI (levou ~{mins} min). {reply}"
