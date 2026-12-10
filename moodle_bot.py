@@ -827,7 +827,7 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
 
     while running:
         try:
-            msgs = client.get_messages(limit=10)
+            msgs = client.get_messages(limit=50)
             for idx, m in enumerate(msgs):
                 mid = int(m["id"])
                 if mid <= state["last_message_id"]:
@@ -881,10 +881,7 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
                 chunks = split_chunks(reply, cfg["max_reply_chars"])
                 for i, chunk in enumerate(chunks):
                     part_label = f" ({i + 1}/{len(chunks)})" if len(chunks) > 1 else ""
-                    sent = client.send_message(f"{bot_tag}{part_label} {chunk}")
-                    if isinstance(sent, list) and sent and "id" in sent[0]:
-                        state["last_message_id"] = max(state["last_message_id"], int(sent[0]["id"]))
-                        save_state(state, state_file)
+                    client.send_message(f"{bot_tag}{part_label} {chunk}")
                 print(f"[RESPONDIDO] {reply[:140]}")
 
         except KeyboardInterrupt:
