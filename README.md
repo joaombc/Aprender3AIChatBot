@@ -386,5 +386,7 @@ python3 moodle_bot.py delete arquivo.zip
   - Confira `moodle_url`, `username` e `password`. Se sua instituição usa SSO externo (Shibboleth/Microsoft/Google) sem login direto em `/login/index.php`, o login por formulário padrão do Moodle pode não ser aceito.
 - **Erro de certificado SSL (`CERTIFICATE_VERIFY_FAILED`)**
   - Se o servidor Moodle da sua instituição tiver cadeia TLS incompleta, defina `"verify_ssl": false` no `config.json`.
+- **`[AVISO] Falha N seguida(s) no polling: The read operation timed out`**
+  - Queda passageira de rede ou do Moodle. O bot tenta de novo sozinho com espera crescente (de `interval` até 2 min), refaz o login a cada 3 falhas seguidas e registra `[OK] Conexao restabelecida` quando volta. Leituras repetem até 3 vezes e respostas até 5 vezes; nenhuma mensagem se perde.
 - **Respostas cortadas ou demoradas**
   - Aumente `"timeout": 600` para tarefas longas (como análise de vários arquivos ou geração de código).

@@ -192,6 +192,20 @@ def save_state(state: Dict[str, Any], state_file: str = DEFAULT_STATE_FILE) -> N
         json.dump(state, fh, indent=2)
 
 
+def is_transient(exc: BaseException) -> bool:
+    """Erros de rede passageiros (timeout, conexao caiu, 5xx/429) que valem nova tentativa."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code == 429
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError))
+
+
+def backoff_delay(failures: int, base: float, cap: float = 120.0) -> float:
+    """Espera exponencial: base, 2*base, 4*base ... ate cap segundos."""
+    return min(cap, base * (2 ** max(0, failures - 1)))
+
+
 class MoodleClient:
     """Cliente HTTP puro (stdlib) para login, chat pessoal e Arquivos Privados do Moodle."""
 
@@ -272,7 +286,15 @@ class MoodleClient:
         url = f"{self.base_url}/lib/ajax/service.php?sesskey={self.sesskey}&info={methodname}"
         payload = json.dumps([{"index": 0, "methodname": methodname, "args": args}]).encode("utf-8")
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-        raw = self.opener.open(req, timeout=30).read().decode("utf-8", errors="ignore")
+        attempts = 3 if "_get_" in methodname else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                raw = self.opener.open(req, timeout=30).read().decode("utf-8", errors="ignore")
+                break
+            except Exception as exc:
+                if attempt == attempts or not is_transient(exc):
+                    raise
+                time.sleep(attempt * 2)
 
         try:
             parsed = json.loads(raw)
@@ -902,10 +924,20 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
     work: "_queue.Queue" = _queue.Queue()
     state.setdefault("pending", [])
 
-    def _send(text: str) -> None:
+    def _send(text: str, tries: int = 5) -> None:
         for i, chunk in enumerate(split_chunks(text, cfg["max_reply_chars"])):
-            with lock:
-                client.send_message(f"{bot_tag} {chunk}" if i == 0 else f"{bot_tag} (cont.) {chunk}")
+            body = f"{bot_tag} {chunk}" if i == 0 else f"{bot_tag} (cont.) {chunk}"
+            for attempt in range(1, tries + 1):
+                try:
+                    with lock:
+                        client.send_message(body)
+                    break
+                except Exception as exc:
+                    if attempt == tries or not is_transient(exc):
+                        raise
+                    wait = backoff_delay(attempt, 2.0, 30.0)
+                    print(f"[AVISO] Falha ao enviar ({exc}); nova tentativa {attempt + 1}/{tries} em {wait:.0f}s")
+                    time.sleep(wait)
 
     def _query_of(m: Dict[str, Any]) -> Optional[str]:
         text = strip_html(m.get("text", ""))
@@ -934,6 +966,7 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
         save_state(state, state_file)
 
     def _poller() -> None:
+        failures = 0
         while running:
             try:
                 with lock:
@@ -955,9 +988,21 @@ def cmd_watch(client: MoodleClient, cfg: Dict[str, Any], state_file: str) -> Non
                     if q.lower() not in ("/ajuda", "/help", "/status", "/arquivos", "/files"):
                         fila = "Vou comecar agora." if ahead == 0 else f"Tem {ahead} pedido(s) na sua frente; respondo em ordem."
                         _send(f"Recebi sua mensagem e ja estou nela. {fila} Te aviso aqui quando terminar.")
+                if failures:
+                    print(f"[OK] Conexao restabelecida apos {failures} falha(s) seguida(s).")
+                failures = 0
+                delay = interval
             except Exception as exc:
-                print(f"[AVISO] Erro no ciclo de polling: {exc}")
-            for _ in range(interval):
+                failures += 1
+                delay = backoff_delay(failures, interval)
+                print(f"[AVISO] Falha {failures} seguida(s) no polling: {exc} | nova tentativa em {delay:.0f}s")
+                if failures % 3 == 0:
+                    try:
+                        with lock:
+                            client.connect()
+                    except Exception as exc2:
+                        print(f"[AVISO] Relogin falhou: {exc2}")
+            for _ in range(int(delay)):
                 if not running:
                     break
                 time.sleep(1)
