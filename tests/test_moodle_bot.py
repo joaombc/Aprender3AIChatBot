@@ -174,6 +174,32 @@ class TestFuncoesPuras(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(tmp, "fora.txt")))
 
 
+class TestPlaceholders(unittest.TestCase):
+    def test_expande_caminhos_desta_maquina(self):
+        cfg = {"workspace_dir": "/tmp/ws"}
+        out = mb.expand_placeholders("envie: {python} {bot} upload X em {workspace}", cfg)
+        self.assertEqual(out, f"envie: {sys.executable} {os.path.abspath(mb.__file__)} upload X em /tmp/ws")
+
+    def test_preserva_outras_chaves(self):
+        text = 'SELECT JSON_OBJECT("a", 1); {"chave": {nome}}'
+        self.assertEqual(mb.expand_placeholders(text, {"workspace_dir": "."}), text)
+
+    def test_build_prompt_usa_placeholders_e_python_atual(self):
+        cfg = {"system_prompt": "use {python} {bot}", "allow_tools": True, "backend": "agy",
+               "workspace_dir": "/tmp/ws", "history_messages": 0}
+        prompt = mb.build_prompt("oi", cfg)
+        self.assertNotIn("{python}", prompt)
+        self.assertIn(f'"{sys.executable}"', prompt)
+
+    def test_exemplo_de_config_nao_tem_caminho_fixo(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "examples", "config.agy-arquivos-privados.json")
+        with open(path) as f:
+            text = f.read()
+        self.assertNotIn("/CAMINHO/PARA", text)
+        self.assertNotIn("/Users/", text)
+        self.assertIn("{python} {bot} upload", json.loads(text)["system_prompt"])
+
+
 class _Opener:
     def __init__(self, fails):
         self.fails, self.calls = fails, 0

@@ -507,18 +507,34 @@ class MoodleClient:
         return True
 
 
+def expand_placeholders(text: str, cfg: Dict[str, Any]) -> str:
+    """Troca {python}, {bot} e {workspace} pelos caminhos desta maquina.
+
+    Usa replace (e nao str.format) para nao quebrar chaves de SQL/JSON no prompt.
+    """
+    values = {
+        "{python}": sys.executable or "python3",
+        "{bot}": os.path.abspath(__file__),
+        "{workspace}": os.path.abspath(cfg.get("workspace_dir") or "."),
+    }
+    for key, val in values.items():
+        text = text.replace(key, val)
+    return text
+
+
 def build_prompt(query: str, cfg: Dict[str, Any], history: Optional[List[Dict[str, Any]]] = None) -> str:
     """Monta o prompt completo com instrucoes do sistema, comandos do bridge e historico recente."""
-    parts = [cfg["system_prompt"]]
+    parts = [expand_placeholders(cfg["system_prompt"], cfg)]
 
     if cfg.get("allow_tools") and cfg["backend"] in ("agy", "claude", "gemini", "codex", "custom"):
         bot_script = os.path.abspath(__file__)
+        py = sys.executable or "python3"
         parts.append(
             f"Voce esta rodando localmente na pasta '{cfg['workspace_dir']}' com acesso a arquivos e terminal.\n"
             "Comandos uteis disponiveis para interagir com os Arquivos Privados do Moodle:\n"
-            f'- Enviar arquivo: python3 "{bot_script}" upload "<caminho_do_arquivo>"\n'
-            f'- Listar arquivos: python3 "{bot_script}" files\n'
-            f'- Baixar arquivo: python3 "{bot_script}" download "<nome>" --dest .'
+            f'- Enviar arquivo: "{py}" "{bot_script}" upload "<caminho_do_arquivo>"\n'
+            f'- Listar arquivos: "{py}" "{bot_script}" files\n'
+            f'- Baixar arquivo: "{py}" "{bot_script}" download "<nome>" --dest .'
         )
 
     hist_limit = int(cfg.get("history_messages") or 0)
@@ -907,6 +923,7 @@ def cmd_watch(
     except ValueError:
         pass  # fora da thread principal (testes): encerra via `stop`
 
+    os.makedirs(cfg.get("workspace_dir") or ".", exist_ok=True)
     state = load_state(state_file)
     msgs = client.get_messages(limit=10)
     if state["last_message_id"] == 0 and msgs:

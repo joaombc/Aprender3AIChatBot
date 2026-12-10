@@ -312,6 +312,11 @@ o bot baixa o arquivo para o `workspace_dir` antes de chamar a IA e descompacta 
 Se a mensagem citar um caminho de outra máquina e nenhum arquivo com esse nome estiver lá,
 o bot responde explicando como enviar.
 
+**Placeholders no `system_prompt`.** Escreva `{python}`, `{bot}` e `{workspace}` em vez
+de caminhos fixos. Na execução, o bot troca pelo Python que o está rodando, pelo caminho
+do `moodle_bot.py` e pelo `workspace_dir`. Exemplo: `envie com: {python} {bot} upload NOME`.
+O mesmo `config.json` funciona em qualquer máquina.
+
 Para um exemplo de configuração que entrega toda resposta como arquivo nos Arquivos
 Privados, veja [`examples/config.agy-arquivos-privados.json`](examples/config.agy-arquivos-privados.json).
 
