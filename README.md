@@ -113,16 +113,18 @@ systemctl --user stop moodle-ai-bot.service
 
 ### macOS — Serviço permanente (`launchd`)
 ```bash
-./scripts/install_launchd.sh
+./scripts/install_launchd.sh          # instala, inicia agora e a cada login
+./scripts/install_launchd.sh --24x7   # idem, e o Mac não dorme na tomada
+./scripts/install_launchd.sh --dry-run  # só mostra o que seria instalado
+./scripts/install_launchd.sh --uninstall  # para e remove o início automático
 ```
-Logs em `moodle_bot.log`. Para parar/desativar:
-```bash
-launchctl unload ~/Library/LaunchAgents/com.moodle.aibot.plist
-```
+O instalador:
+- usa o **Python real**, mesmo que você use pyenv ou asdf (o shim não funciona no launchd). Para escolher outro, rode `PYTHON=/caminho/python3 ./scripts/install_launchd.sh`;
+- coloca no `PATH` do serviço a pasta do CLI de IA (`agy`, `claude` etc.) e também `~/.local/bin` e `/opt/homebrew/bin`;
+- **recusa** instalar se o bot estiver em `~/Desktop`, `~/Downloads`, `~/Documents` ou no iCloud Drive, porque o macOS (TCC) bloqueia o launchd nessas pastas e o serviço sairia com código 78;
+- confere se o serviço subiu e mostra onde está o log (`moodle_bot.log`).
 
-> **Atenção (macOS):** serviços do `launchd` não conseguem ler `~/Desktop`, `~/Downloads` nem `~/Documents` (proteção TCC). Instale o bot fora dessas pastas (ex.: `~/moodle-ai-bot`) e copie para o `workspace_dir` os arquivos que a IA precisar ler.
-
-Para o bot rodar 24/7 com o Mac na tomada, use também o exemplo [`examples/com.moodle.aibot.caffeinate.plist`](examples/com.moodle.aibot.caffeinate.plist), que impede o Mac de dormir.
+Os arquivos que a IA precisar ler também precisam estar fora dessas pastas: copie-os para o `workspace_dir`.
 
 ### Windows (PowerShell)
 ```powershell
